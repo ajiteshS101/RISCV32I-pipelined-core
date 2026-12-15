@@ -1,0 +1,21 @@
+# Vivado auto-generated project directories
+*.cache/
+*.hw/
+*.ip_user_files/
+*.runs/
+*.sim/
+*.srcs/
+*.gen/
+.Xil/
+
+# Vivado logs, journals, and backup files
+*.jou
+*.log
+*.str
+*.dmp
+*.xpr
+vivado*.backup.*
+
+# OS / Editor clutter
+.DS_Store
+Thumbs.db

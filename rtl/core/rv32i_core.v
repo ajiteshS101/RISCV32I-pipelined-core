@@ -21,7 +21,6 @@
 // 
 //////////////////////////////////////////////////////////////////////////////////
 
-
 module rv32i_core (
     input  wire        clk,
     input  wire        rst,
@@ -40,6 +39,14 @@ module rv32i_core (
     // =========================================================================
     // Internal Inter-Stage Wires & Pipeline Registers
     // =========================================================================
+    // Hazard Unit signals
+    wire [1:0]  forward_a_E;
+    wire [1:0]  forward_b_E;
+    wire        stall_F;
+    wire        stall_D;
+    wire        flush_D;
+    wire        flush_E;
+    
     // IF stage
     wire [31:0] pc_plus4_F;
     wire [31:0] pc_next_F;
@@ -79,15 +86,17 @@ module rv32i_core (
     reg  [4:0]  rd_E;
     reg  [31:0] imm_ext_E;
     reg  [31:0] pc_plus4_E;
+    reg  [4:0]  rs1_E;
+    reg  [4:0]  rs2_E;
 
     // EX stage wires
-    wire [31:0] src_a_E;
+    reg [31:0] src_a_E;
     wire [31:0] src_b_E;
     wire [31:0] alu_result_E;
     wire        zero_E;
     wire [31:0] pc_target_E;
     wire        pc_src_E;
-    wire [31:0] write_data_E;
+    reg [31:0] write_data_E;
 
     // EX/MEM pipeline registers (mem_write_M, alu_result_M, write_data_M are outputs)
     reg         reg_write_M;
@@ -105,7 +114,30 @@ module rv32i_core (
 
     // WB stage writeback result
     reg  [31:0] result_W;
-
+    
+    // =========================================================================
+    // Hazard & Forwarding Unit
+    // =========================================================================
+    hazard_unit u_hazard (
+        .rs1_D         (rs1_D),
+        .rs2_D         (rs2_D),
+        .rs1_E         (rs1_E),
+        .rs2_E         (rs2_E),
+        .rd_E          (rd_E),
+        .rd_M          (rd_M),
+        .rd_W          (rd_W),
+        .reg_write_M   (reg_write_M),
+        .reg_write_W   (reg_write_W),
+        .result_src_E0 (result_src_E == `RES_MEM),
+        .pc_src_E      (pc_src_E),
+        .forward_a_E   (forward_a_E),
+        .forward_b_E   (forward_b_E),
+        .stall_F       (stall_F),
+        .stall_D       (stall_D),
+        .flush_D       (flush_D),
+        .flush_E       (flush_E)
+    );
+    
     // =========================================================================
     // 1. IF STAGE (Instruction Fetch)
     // =========================================================================
@@ -116,7 +148,7 @@ module rv32i_core (
         begin
             if (rst)
                 pc_F <= 32'd0;
-            else
+            else if(!stall_F)
                 pc_F <= pc_next_F;
         end
 
@@ -125,13 +157,13 @@ module rv32i_core (
     // =========================================================================
     always @(posedge clk) 
         begin
-            if (rst) 
+            if (rst || flush_D) 
                 begin
                     instr_D    <= `INSTR_NOP;
                     pc_D       <= 32'd0;
                     pc_plus4_D <= 32'd0;
                 end 
-            else 
+            else if(!stall_D)
                 begin
                     instr_D    <= instr_F;
                     pc_D       <= pc_F;
@@ -182,7 +214,7 @@ module rv32i_core (
     // =========================================================================
     always @(posedge clk) 
         begin
-            if (rst)
+            if (rst || flush_E)
                 begin
                     reg_write_E  <= 1'b0;
                     result_src_E <= `RES_ALU;
@@ -193,6 +225,8 @@ module rv32i_core (
                     alu_src_E    <= 1'b0;
                     rd1_E        <= 32'd0;
                     rd2_E        <= 32'd0;
+                    rs1_E        <= 5'd0;
+                    rs2_E        <= 5'd0;
                     pc_E         <= 32'd0;
                     rd_E         <= 5'd0;
                     imm_ext_E    <= 32'd0;
@@ -211,6 +245,8 @@ module rv32i_core (
                     rd2_E        <= rd2_D;
                     pc_E         <= pc_D;
                     rd_E         <= rd_D;
+                    rs1_E        <= rs1_D;
+                    rs2_E        <= rs2_D;
                     imm_ext_E    <= imm_ext_D;
                     pc_plus4_E   <= pc_plus4_D;
                 end
@@ -219,9 +255,26 @@ module rv32i_core (
     // =========================================================================
     // 3. EX STAGE (Execute & Branch/Jump Resolution)
     // =========================================================================
-    assign src_a_E      = rd1_E;
-    assign src_b_E      = alu_src_E ? imm_ext_E : rd2_E;
-    assign write_data_E = rd2_E;
+    always @(*) 
+        begin
+            case (forward_a_E)
+                2'b00:   src_a_E = rd1_E;
+                2'b01:   src_a_E = result_W;
+                2'b10:   src_a_E = alu_result_M;
+                default: src_a_E = rd1_E;
+            endcase
+        end
+
+    always @(*) 
+        begin
+            case (forward_b_E)
+                2'b00:   write_data_E = rd2_E;
+                2'b01:   write_data_E = result_W;
+                2'b10:   write_data_E = alu_result_M;
+                default: write_data_E = rd2_E;
+            endcase
+        end
+    assign src_b_E      = alu_src_E ? imm_ext_E : write_data_E;
 
     alu u_alu (
         .a        (src_a_E),
@@ -238,28 +291,28 @@ module rv32i_core (
     // EX/MEM Pipeline Register
     // =========================================================================
     always @(posedge clk) 
-    begin
-        if (rst) 
-            begin
-                reg_write_M  <= 1'b0;
-                result_src_M <= `RES_ALU;
-                mem_write_M  <= 1'b0;
-                alu_result_M <= 32'd0;
-                write_data_M <= 32'd0;
-                rd_M         <= 5'd0;
-                pc_plus4_M   <= 32'd0;
-            end 
-        else 
-            begin
-                reg_write_M  <= reg_write_E;
-                result_src_M <= result_src_E;
-                mem_write_M  <= mem_write_E;
-                alu_result_M <= alu_result_E;
-                write_data_M <= write_data_E;
-                rd_M         <= rd_E;
-                pc_plus4_M   <= pc_plus4_E;
-            end
-    end
+        begin
+            if (rst) 
+                begin
+                    reg_write_M  <= 1'b0;
+                    result_src_M <= `RES_ALU;
+                    mem_write_M  <= 1'b0;
+                    alu_result_M <= 32'd0;
+                    write_data_M <= 32'd0;
+                    rd_M         <= 5'd0;
+                    pc_plus4_M   <= 32'd0;
+                end 
+            else 
+                begin
+                    reg_write_M  <= reg_write_E;
+                    result_src_M <= result_src_E;
+                    mem_write_M  <= mem_write_E;
+                    alu_result_M <= alu_result_E;
+                    write_data_M <= write_data_E;
+                    rd_M         <= rd_E;
+                    pc_plus4_M   <= pc_plus4_E;
+                end
+        end
 
     // =========================================================================
     // 4. MEM STAGE (Pass-through to external dmem)

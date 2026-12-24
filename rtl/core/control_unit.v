@@ -28,11 +28,14 @@ module control_unit (
     input  wire       funct7_b5,
     output reg        reg_write,
     output reg  [2:0] imm_src,
-    output reg        alu_src,
+    output reg        alu_src_a, // 0: rs1, 1: PC (AUIPC)
+    output reg        alu_src,   // 0: rs2, 1: imm_ext
     output reg        mem_write,
     output reg  [1:0] result_src,
     output reg        branch,
     output reg        jump,
+    output reg        jalr,
+    output reg        csr_read,
     output reg  [3:0] alu_ctrl
 );
 
@@ -52,6 +55,9 @@ module control_unit (
             branch     = 1'b0;
             jump       = 1'b0;
             alu_op     = 2'b00;
+            alu_src_a  = 1'b0;
+            jalr       = 1'b0;
+            csr_read   = 1'b0;
     
             case (op)
                 `OP_LOAD: 
@@ -104,7 +110,44 @@ module control_unit (
                         jump       = 1'b1;
                         alu_op     = 2'b00; // ADD (base + offset)
                     end
-    
+                 `OP_JALR: 
+                    begin
+                        reg_write  = 1'b1;
+                        imm_src    = `IMM_I;
+                        alu_src    = 1'b1;
+                        result_src = `RES_PC4;
+                        jump       = 1'b1;
+                        jalr       = 1'b1;
+                        alu_op     = 2'b00;
+                    end   
+                 `OP_LUI: 
+                     begin
+                        reg_write  = 1'b1;
+                        imm_src    = `IMM_U;
+                        alu_src    = 1'b1;
+                        result_src = `RES_ALU;
+                        alu_op     = 2'b11; // PASS_B
+                     end
+                 `OP_AUIPC: 
+                     begin
+                        reg_write  = 1'b1;
+                        imm_src    = `IMM_U;
+                        alu_src_a  = 1'b1;  // Select PC in EX
+                        alu_src    = 1'b1;
+                        result_src = `RES_ALU;
+                        alu_op     = 2'b00; // ADD (PC + imm_u)
+                     end
+                 `OP_SYSTEM: 
+                     begin
+                        // Support CSRRW (001), CSRRS (010), CSRRC (011) reads
+                        if (funct3 == 3'b001 || funct3 == 3'b010 || funct3 == 3'b011) 
+                            begin
+                                reg_write  = 1'b1;
+                                imm_src    = `IMM_I; // Carries 12-bit CSR address in imm_ext[11:0]
+                                result_src = `RES_ALU;
+                                csr_read   = 1'b1;
+                            end
+                     end       
                 default:
                     begin
                     end
@@ -122,13 +165,18 @@ module control_unit (
             case (alu_op)
                 2'b00: alu_ctrl = `ALU_ADD; // lw, sw, jal
                 2'b01: alu_ctrl = `ALU_SUB; // beq
+                2'b11: alu_ctrl = `ALU_PASS_B;
                 2'b10: 
                     begin
                         case (funct3)
-                            3'b000:  alu_ctrl = is_rtype_sub ? `ALU_SUB : `ALU_ADD; // sub vs add/addi
-                            3'b010:  alu_ctrl = `ALU_SLT;                           // slt
-                            3'b110:  alu_ctrl = `ALU_OR;                            // or
-                            3'b111:  alu_ctrl = `ALU_AND;                           // and
+                            3'b000:  alu_ctrl = is_rtype_sub ? `ALU_SUB : `ALU_ADD;
+                            3'b001:  alu_ctrl = `ALU_SLL;
+                            3'b010:  alu_ctrl = `ALU_SLT;
+                            3'b011:  alu_ctrl = `ALU_SLTU;
+                            3'b100:  alu_ctrl = `ALU_XOR;
+                            3'b101:  alu_ctrl = funct7_b5 ? `ALU_SRA : `ALU_SRL;
+                            3'b110:  alu_ctrl = `ALU_OR;
+                            3'b111:  alu_ctrl = `ALU_AND;
                             default: alu_ctrl = `ALU_ADD;
                         endcase
                     end

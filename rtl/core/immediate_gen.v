@@ -44,6 +44,8 @@ module imm_gen (
                 // J-type (jal): imm[20|10:1|11|19:12] + implicit 0
                 `IMM_J: imm_ext = {{12{instr[31]}}, instr[19:12], instr[20], instr[30:21], 1'b0};
                 
+                // U-type(lui): imm[31:12] + extended '0' for 12 bits 
+                `IMM_U: imm_ext = {instr[31:12], 12'd0};
                 default: imm_ext = 32'd0;
             endcase
     end

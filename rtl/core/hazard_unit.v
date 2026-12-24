@@ -31,11 +31,12 @@ module hazard_unit (
     input  wire [4:0] rd_W,
     input  wire       reg_write_M,
     input  wire       reg_write_W,
+    input  wire       mispredict_E,  // 1 when BPU mispredicts direction or target
+    input  wire       mem_stall,     // 1 during multi-cycle D-cache refill
 
     // Load-use & branch/jump indicators
     input  wire       result_src_E0, // 1 when EX instruction is a load (RES_MEM)
-    input  wire       pc_src_E,      // 1 when branch taken or jump in EX
-
+    
     // Forwarding mux selects (00: RegFile, 01: WB, 10: MEM)
     output reg  [1:0] forward_a_E,
     output reg  [1:0] forward_b_E,
@@ -44,7 +45,10 @@ module hazard_unit (
     output wire       stall_F,
     output wire       stall_D,
     output wire       flush_D,
-    output wire       flush_E
+    output wire       flush_E,
+    output wire       stall_E,
+    output wire       stall_M,
+    output wire       stall_W
 );
     wire lw_stall;
     // -------------------------------------------------------------------------
@@ -77,10 +81,13 @@ module hazard_unit (
     // -------------------------------------------------------------------------
     // 3. Combined Stall & Control-Hazard Flush Signals
     // -------------------------------------------------------------------------
-    assign stall_F = lw_stall;
-    assign stall_D = lw_stall;
-    assign flush_D = pc_src_E;
-    assign flush_E = lw_stall || pc_src_E;
+    assign stall_F = lw_stall || mem_stall;
+    assign stall_D = lw_stall || mem_stall;
+    assign flush_D = mispredict_E && !mem_stall;
+    assign flush_E = (lw_stall || mispredict_E) && !mem_stall;
+    assign stall_E = mem_stall;
+    assign stall_M = mem_stall;
+    assign stall_W = mem_stall;
 
 endmodule
 
